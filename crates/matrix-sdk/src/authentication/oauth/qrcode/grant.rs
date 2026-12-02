@@ -740,7 +740,7 @@ mod test {
             BobBehaviour::InvalidJsonMessage => {
                 // Send invalid JSON that cannot be deserialized as
                 // QrAuthMessage.
-                bob.send_json(serde_json::json!({"type": "m.login.bogus"})).await.unwrap();
+                bob.send_raw_json(serde_json::json!({"type": "m.login.bogus"})).await.unwrap();
                 return;
             }
             BobBehaviour::DeviceAlreadyExists => {
@@ -779,7 +779,7 @@ mod test {
             }
             BobBehaviour::UnsupportedProtocol => {
                 // Request a protocol that Alice did not offer.
-                bob.send_json(serde_json::json!({
+                bob.send_raw_json(serde_json::json!({
                     "type": "m.login.protocol",
                     "protocol": "m.unknown_protocol",
                     "device_id": "wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/sSRQ2oAKk4",
@@ -800,7 +800,7 @@ mod test {
             BobBehaviour::UnsupportedProtocolWithDeviceAuthorizationGrant => {
                 // Request a protocol that Alice did not offer, while also
                 // including a device authorization grant.
-                bob.send_json(serde_json::json!({
+                bob.send_raw_json(serde_json::json!({
                     "type": "m.login.protocol",
                     "protocol": "m.unknown_protocol",
                     "device_authorization_grant": device_authorization_grant
@@ -824,9 +824,14 @@ mod test {
             BobBehaviour::MissingDeviceAuthorizationGrant => {
                 // Request the device authorization grant protocol without
                 // including the device authorization grant.
-                bob.send_json(serde_json::json!({
+                let protocol = match bob.channel_variant() {
+                    ChannelVariant::Msc4108 => "device_authorization_grant",
+                    #[cfg(feature = "unstable-msc4388")]
+                    ChannelVariant::Msc4388 => "m.device_authorization_grant",
+                };
+                bob.send_raw_json(serde_json::json!({
                     "type": "m.login.protocol",
-                    "protocol": "device_authorization_grant",
+                    "protocol": protocol,
                     "device_id": "wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/sSRQ2oAKk4",
                 }))
                 .await
@@ -1073,7 +1078,7 @@ mod test {
             BobBehaviour::InvalidJsonMessage => {
                 // Send invalid JSON that cannot be deserialized as
                 // QrAuthMessage.
-                bob.send_json(serde_json::json!({"type": "m.login.bogus"})).await.unwrap();
+                bob.send_raw_json(serde_json::json!({"type": "m.login.bogus"})).await.unwrap();
                 return;
             }
             BobBehaviour::DeviceAlreadyExists => {
