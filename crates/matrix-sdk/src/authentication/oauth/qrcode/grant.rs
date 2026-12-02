@@ -40,8 +40,7 @@ use crate::{
         qrcode::{
             CheckCodeSender, CloneableSender, ContinuationMessage, ContinuationMessageSender,
             GeneratedQrProgress, LoginFailureReason, QRCodeGrantLoginError, QrProgress,
-            SecureChannelError, messages::LoginProtocolsMessage, secure_channel::ChannelVariant,
-            use_msc_4388_for_generated_qr_code,
+            SecureChannelError, secure_channel::ChannelVariant, use_msc_4388_for_generated_qr_code,
         },
         supports_device_authorization_grant,
     },
@@ -133,46 +132,14 @@ async fn finish_login_grant<Q>(
     };
 
     // We verify the selected protocol. The device authorization grant is the
-    // only one we support, and its data needs to use the layout of our
-    // channel variant.
+    // only one we support.
     //
     // -- MSC4108 OAuth 2.0 login step 4
-    let device_authorization_grant = match channel.channel_variant() {
-        ChannelVariant::Msc4108 => match protocol {
-            LoginProtocolData::Msc4108DeviceAuthorizationGrant(device_authorization_grant) => {
-                Ok(device_authorization_grant)
-            }
-            protocol => Err(protocol),
-        },
-        #[cfg(feature = "unstable-msc4388")]
-        ChannelVariant::Msc4388 => match protocol {
-            LoginProtocolData::Msc4388DeviceAuthorizationGrant(device_authorization_grant) => {
-                Ok(device_authorization_grant)
-            }
-            protocol => Err(protocol),
-        },
-    };
-
-    let device_authorization_grant = match device_authorization_grant {
-        Ok(device_authorization_grant) => device_authorization_grant,
-        // The device authorization grant, but using the layout of the other
-        // channel variant.
-        Err(
-            protocol @ (LoginProtocolData::Msc4108DeviceAuthorizationGrant(_)
-            | LoginProtocolData::Msc4388DeviceAuthorizationGrant(_)),
-        ) => {
-            channel
-                .send_json(QrAuthMessage::LoginFailure {
-                    reason: LoginFailureReason::UnexpectedMessageReceived,
-                    homeserver: None,
-                })
-                .await?;
-            return Err(QRCodeGrantLoginError::UnexpectedMessage {
-                expected: "m.login.protocol",
-                received: Box::new(QrAuthMessage::LoginProtocol { protocol, device_id }),
-            });
+    let device_authorization_grant = match protocol {
+        LoginProtocolData::DeviceAuthorizationGrant(device_authorization_grant) => {
+            device_authorization_grant
         }
-        Err(protocol) => {
+        protocol => {
             channel
                 .send_json(QrAuthMessage::LoginFailure {
                     reason: LoginFailureReason::UnsupportedProtocol,
@@ -214,7 +181,7 @@ async fn finish_login_grant<Q>(
     //
     // -- MSC4108 OAuth 2.0 login step 4 continued
     let message = QrAuthMessage::LoginProtocolAccepted;
-    channel.send_json(&message).await?;
+    channel.send_json(message).await?;
 
     let (sender, receiver) = tokio::sync::oneshot::channel();
     state.set(GrantLoginProgress::WaitingForAuth {
@@ -294,7 +261,7 @@ async fn finish_login_grant<Q>(
     // -- MSC4108 Secret sharing and device verification step 2
     state.set(GrantLoginProgress::SyncingSecrets);
     let message = QrAuthMessage::LoginSecrets(secrets_bundle.clone());
-    channel.send_json(&message).await?;
+    channel.send_json(message).await?;
 
     // And we're done.
     state.set(GrantLoginProgress::Done);
@@ -421,20 +388,9 @@ impl IntoFuture for GrantLoginWithScannedQrCode {
             // the protocols the authorization server supports.
             //
             // -- MSC4108 OAuth 2.0 login step 1
-            let message = match channel.channel_variant() {
-                ChannelVariant::Msc4108 => {
-                    QrAuthMessage::LoginProtocols(LoginProtocolsMessage::Msc4108 {
-                        protocols: available_protocols,
-                        homeserver: self.client.homeserver(),
-                    })
-                }
-                #[cfg(feature = "unstable-msc4388")]
-                ChannelVariant::Msc4388 => {
-                    QrAuthMessage::LoginProtocols(LoginProtocolsMessage::Msc4388 {
-                        protocols: available_protocols,
-                        base_url: self.client.homeserver(),
-                    })
-                }
+            let message = QrAuthMessage::LoginProtocols {
+                protocols: available_protocols,
+                base_url: self.client.homeserver(),
             };
             channel.send_json(message).await?;
 
@@ -559,10 +515,10 @@ impl IntoFuture for GrantLoginWithGeneratedQrCode {
                 ChannelVariant::Msc4108 => {}
                 #[cfg(feature = "unstable-msc4388")]
                 ChannelVariant::Msc4388 => {
-                    let message = QrAuthMessage::LoginProtocols(LoginProtocolsMessage::Msc4388 {
+                    let message = QrAuthMessage::LoginProtocols {
                         protocols: available_protocols,
                         base_url: self.client.homeserver(),
-                    });
+                    };
                     channel.send_json(message).await?;
                 }
             }
@@ -704,12 +660,7 @@ mod test {
                 .await
                 .expect("Bob should receive the LoginProtocols message from Alice");
 
-            assert_let!(
-                QrAuthMessage::LoginProtocols(LoginProtocolsMessage::Msc4388 {
-                    protocols,
-                    base_url,
-                }) = message
-            );
+            assert_let!(QrAuthMessage::LoginProtocols { protocols, base_url } = message);
 
             assert_eq!(protocols, vec![LoginProtocolType::DeviceAuthorizationGrant]);
             assert_eq!(&base_url, qr_base_url.as_url());
@@ -740,7 +691,7 @@ mod test {
             BobBehaviour::InvalidJsonMessage => {
                 // Send invalid JSON that cannot be deserialized as
                 // QrAuthMessage.
-                bob.send_json(serde_json::json!({"type": "m.login.bogus"})).await.unwrap();
+                bob.send_raw_json(serde_json::json!({"type": "m.login.bogus"})).await.unwrap();
                 return;
             }
             BobBehaviour::DeviceAlreadyExists => {
@@ -758,10 +709,9 @@ mod test {
 
                 // Now send the LoginProtocol message.
                 let message = QrAuthMessage::LoginProtocol {
-                    protocol: LoginProtocolData::device_authorization_grant(
+                    protocol: LoginProtocolData::DeviceAuthorizationGrant(
                         device_authorization_grant
                             .expect("Bob needs the device authorization grant"),
-                        bob.channel_variant(),
                     ),
                     device_id: "wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/sSRQ2oAKk4".to_owned(),
                 };
@@ -779,7 +729,7 @@ mod test {
             }
             BobBehaviour::UnsupportedProtocol => {
                 // Request a protocol that Alice did not offer.
-                bob.send_json(serde_json::json!({
+                bob.send_raw_json(serde_json::json!({
                     "type": "m.login.protocol",
                     "protocol": "m.unknown_protocol",
                     "device_id": "wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/sSRQ2oAKk4",
@@ -800,7 +750,7 @@ mod test {
             BobBehaviour::UnsupportedProtocolWithDeviceAuthorizationGrant => {
                 // Request a protocol that Alice did not offer, while also
                 // including a device authorization grant.
-                bob.send_json(serde_json::json!({
+                bob.send_raw_json(serde_json::json!({
                     "type": "m.login.protocol",
                     "protocol": "m.unknown_protocol",
                     "device_authorization_grant": device_authorization_grant
@@ -824,9 +774,14 @@ mod test {
             BobBehaviour::MissingDeviceAuthorizationGrant => {
                 // Request the device authorization grant protocol without
                 // including the device authorization grant.
-                bob.send_json(serde_json::json!({
+                let protocol = match bob.channel_variant() {
+                    ChannelVariant::Msc4108 => "device_authorization_grant",
+                    #[cfg(feature = "unstable-msc4388")]
+                    ChannelVariant::Msc4388 => "m.device_authorization_grant",
+                };
+                bob.send_raw_json(serde_json::json!({
                     "type": "m.login.protocol",
-                    "protocol": "device_authorization_grant",
+                    "protocol": protocol,
                     "device_id": "wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/sSRQ2oAKk4",
                 }))
                 .await
@@ -835,42 +790,46 @@ mod test {
                 return;
             }
             BobBehaviour::MismatchedDeviceAuthorizationGrantLayout => {
-                // Send the device authorization grant with the layout of the
-                // other channel variant.
-                let device_authorization_grant =
-                    device_authorization_grant.expect("Bob needs the device authorization grant");
-                let protocol = match bob.channel_variant() {
-                    ChannelVariant::Msc4108 => LoginProtocolData::Msc4388DeviceAuthorizationGrant(
-                        device_authorization_grant,
-                    ),
+                // Send the device authorization grant with the wire format of
+                // the other channel variant.
+                let device_authorization_grant = serde_json::to_value(
+                    device_authorization_grant.expect("Bob needs the device authorization grant"),
+                )
+                .unwrap();
+                let message = match bob.channel_variant() {
+                    ChannelVariant::Msc4108 => serde_json::json!({
+                        "type": "m.login.protocol",
+                        "protocol": "m.device_authorization_grant",
+                        "verification_uri": device_authorization_grant["verification_uri"],
+                        "device_id": "wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/sSRQ2oAKk4",
+                    }),
                     #[cfg(feature = "unstable-msc4388")]
-                    ChannelVariant::Msc4388 => LoginProtocolData::Msc4108DeviceAuthorizationGrant(
-                        device_authorization_grant,
-                    ),
+                    ChannelVariant::Msc4388 => serde_json::json!({
+                        "type": "m.login.protocol",
+                        "protocol": "device_authorization_grant",
+                        "device_authorization_grant": device_authorization_grant,
+                        "device_id": "wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/sSRQ2oAKk4",
+                    }),
                 };
-                let message = QrAuthMessage::LoginProtocol {
-                    protocol,
-                    device_id: "wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/sSRQ2oAKk4".to_owned(),
-                };
-                bob.send_json(message).await.unwrap();
+                bob.send_raw_json(message).await.unwrap();
 
-                // Alice should reject the message.
+                // Alice doesn't know the protocol identifier of the other
+                // channel variant, so she should reject the protocol.
                 let message = bob
                     .receive_json()
                     .await
                     .expect("Bob should receive the LoginFailure message from Alice");
                 assert_let!(QrAuthMessage::LoginFailure { reason, .. } = message);
-                assert_matches!(reason, LoginFailureReason::UnexpectedMessageReceived);
+                assert_matches!(reason, LoginFailureReason::UnsupportedProtocol);
 
                 return; // Exit.
             }
             BobBehaviour::CancelledWhileWaitingForAuth(protocol_accepted_tx) => {
                 // Send the LoginProtocol message.
                 let message = QrAuthMessage::LoginProtocol {
-                    protocol: LoginProtocolData::device_authorization_grant(
+                    protocol: LoginProtocolData::DeviceAuthorizationGrant(
                         device_authorization_grant
                             .expect("Bob needs the device authorization grant"),
-                        bob.channel_variant(),
                     ),
                     device_id: "wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/sSRQ2oAKk4".to_owned(),
                 };
@@ -902,10 +861,9 @@ mod test {
             _ => {
                 // Send the LoginProtocol message.
                 let message = QrAuthMessage::LoginProtocol {
-                    protocol: LoginProtocolData::device_authorization_grant(
+                    protocol: LoginProtocolData::DeviceAuthorizationGrant(
                         device_authorization_grant
                             .expect("Bob needs the device authorization grant"),
-                        bob.channel_variant(),
                     ),
                     device_id: "wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/sSRQ2oAKk4".to_owned(),
                 };
@@ -1003,11 +961,6 @@ mod test {
         device_authorization_grant: Option<AuthorizationGrant>,
         secrets_bundle: Option<SecretsBundle>,
     ) {
-        let is_using_msc_4388 = match channel.qr_code_data().intent_data() {
-            QrCodeIntentData::Msc4108 { .. } => false,
-            QrCodeIntentData::Msc4388 { .. } => true,
-        };
-
         // Wait for Alice to scan the qr code and connect the secure channel.
         let channel =
             channel.connect().await.expect("Bob should be able to connect the secure channel");
@@ -1025,25 +978,9 @@ mod test {
             .await
             .expect("Bob should receive the LoginProtocols message from Alice");
 
-        let (protocols, alice_homeserver) = if is_using_msc_4388 {
-            assert_let!(
-                QrAuthMessage::LoginProtocols(LoginProtocolsMessage::Msc4388 {
-                    protocols,
-                    base_url,
-                }) = message
-            );
-
-            (protocols, base_url)
-        } else {
-            assert_let!(
-                QrAuthMessage::LoginProtocols(LoginProtocolsMessage::Msc4108 {
-                    protocols,
-                    homeserver,
-                }) = message
-            );
-
-            (protocols, homeserver)
-        };
+        assert_let!(
+            QrAuthMessage::LoginProtocols { protocols, base_url: alice_homeserver } = message
+        );
 
         assert_eq!(protocols, vec![LoginProtocolType::DeviceAuthorizationGrant]);
         assert_eq!(alice_homeserver, homeserver);
@@ -1073,7 +1010,7 @@ mod test {
             BobBehaviour::InvalidJsonMessage => {
                 // Send invalid JSON that cannot be deserialized as
                 // QrAuthMessage.
-                bob.send_json(serde_json::json!({"type": "m.login.bogus"})).await.unwrap();
+                bob.send_raw_json(serde_json::json!({"type": "m.login.bogus"})).await.unwrap();
                 return;
             }
             BobBehaviour::DeviceAlreadyExists => {
@@ -1091,10 +1028,9 @@ mod test {
 
                 // Now send the LoginProtocol message.
                 let message = QrAuthMessage::LoginProtocol {
-                    protocol: LoginProtocolData::device_authorization_grant(
+                    protocol: LoginProtocolData::DeviceAuthorizationGrant(
                         device_authorization_grant
                             .expect("Bob needs the device authorization grant"),
-                        bob.channel_variant(),
                     ),
                     device_id: "wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/sSRQ2oAKk4".to_owned(),
                 };
@@ -1113,10 +1049,9 @@ mod test {
             BobBehaviour::CancelledWhileWaitingForAuth(protocol_accepted_tx) => {
                 // Send the LoginProtocol message.
                 let message = QrAuthMessage::LoginProtocol {
-                    protocol: LoginProtocolData::device_authorization_grant(
+                    protocol: LoginProtocolData::DeviceAuthorizationGrant(
                         device_authorization_grant
                             .expect("Bob needs the device authorization grant"),
-                        bob.channel_variant(),
                     ),
                     device_id: "wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/sSRQ2oAKk4".to_owned(),
                 };
@@ -1148,10 +1083,9 @@ mod test {
             _ => {
                 // Send the LoginProtocol message.
                 let message = QrAuthMessage::LoginProtocol {
-                    protocol: LoginProtocolData::device_authorization_grant(
+                    protocol: LoginProtocolData::DeviceAuthorizationGrant(
                         device_authorization_grant
                             .expect("Bob needs the device authorization grant"),
-                        bob.channel_variant(),
                     ),
                     device_id: "wjLpTLRqbqBzLs63aYaEv2Boi6cFEbbM/sSRQ2oAKk4".to_owned(),
                 };
@@ -2437,16 +2371,14 @@ mod test {
         )
         .await;
         assert_let!(
-            QRCodeGrantLoginError::UnexpectedMessage { expected, received } = error,
+            QRCodeGrantLoginError::UnsupportedProtocol(protocol) = error,
             "Alice should abort the login with expected error variant"
         );
-        assert_eq!(expected, "m.login.protocol");
-        assert_let!(QrAuthMessage::LoginProtocol { protocol, .. } = *received);
-        // The layout of the other channel variant is rejected.
+        // The protocol identifier of the other channel variant is unknown.
         if msc_4388 {
-            assert_matches!(protocol, LoginProtocolData::Msc4108DeviceAuthorizationGrant(_));
+            assert_eq!(protocol.as_str(), "device_authorization_grant");
         } else {
-            assert_matches!(protocol, LoginProtocolData::Msc4388DeviceAuthorizationGrant(_));
+            assert_eq!(protocol.as_str(), "m.device_authorization_grant");
         }
     }
 

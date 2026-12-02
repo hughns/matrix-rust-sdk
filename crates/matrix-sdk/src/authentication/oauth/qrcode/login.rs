@@ -43,8 +43,7 @@ use crate::{
         ClientRegistrationData, OAuth, OAuthError,
         qrcode::{
             CheckCodeSender, GeneratedQrProgress, LoginProtocolType, QrProgress,
-            messages::LoginProtocolsMessage, secure_channel::ChannelVariant,
-            use_msc_4388_for_generated_qr_code,
+            secure_channel::ChannelVariant, use_msc_4388_for_generated_qr_code,
         },
     },
 };
@@ -70,28 +69,9 @@ async fn receive_login_protocols(
     // -- MSC4108 OAuth 2.0 login step 1
     let message = channel.receive_json().await?;
 
-    // The message needs to use the layout of our channel variant.
-    let login_protocols = match channel.channel_variant() {
-        ChannelVariant::Msc4108 => match message {
-            QrAuthMessage::LoginProtocols(LoginProtocolsMessage::Msc4108 {
-                protocols,
-                homeserver,
-            }) => Ok((protocols, homeserver)),
-            message => Err(message),
-        },
-        #[cfg(feature = "unstable-msc4388")]
-        ChannelVariant::Msc4388 => match message {
-            QrAuthMessage::LoginProtocols(LoginProtocolsMessage::Msc4388 {
-                protocols,
-                base_url,
-            }) => Ok((protocols, base_url)),
-            message => Err(message),
-        },
-    };
-
-    let (protocols, homeserver) = match login_protocols {
-        Ok(login_protocols) => login_protocols,
-        Err(message) => {
+    let (protocols, homeserver) = match message {
+        QrAuthMessage::LoginProtocols { protocols, base_url } => (protocols, base_url),
+        message => {
             send_unexpected_message_error(channel).await?;
 
             return Err(QRCodeLoginError::UnexpectedMessage {
@@ -149,12 +129,9 @@ async fn finish_login<Q>(
     // Now we need to inform the other device of the login protocols we picked
     // and the URL they should use to log us in.
     trace!("Letting the existing device know about the device authorization grant.");
-    let message = QrAuthMessage::authorization_grant_login_protocol(
-        (&auth_grant_response).into(),
-        device_id,
-        channel.channel_variant(),
-    );
-    channel.send_json(&message).await?;
+    let message =
+        QrAuthMessage::authorization_grant_login_protocol((&auth_grant_response).into(), device_id);
+    channel.send_json(message).await?;
 
     // Let's see if the other device agreed to our proposed protocols.
     match channel.receive_json().await? {
@@ -230,7 +207,7 @@ async fn finish_login<Q>(
     // Tell the existing device that we're logged in.
     trace!("Telling the existing device that we successfully logged in.");
     let message = QrAuthMessage::LoginSuccess;
-    channel.send_json(&message).await?;
+    channel.send_json(message).await?;
 
     // Let's wait for the secrets bundle to be sent to us, otherwise we won't be
     // a fully E2EE enabled device.
@@ -592,8 +569,8 @@ mod test {
     use super::*;
     use crate::{
         authentication::oauth::qrcode::{
-            messages::{LoginProtocolType, LoginProtocolsMessage},
-            secure_channel::{ChannelVariant, SecureChannel, test::MockedRendezvousServer},
+            messages::LoginProtocolType,
+            secure_channel::{SecureChannel, test::MockedRendezvousServer},
         },
         config::RequestConfig,
         test_utils::{client::oauth::mock_client_metadata, mocks::MatrixMockServer},
@@ -711,10 +688,7 @@ mod test {
                 AliceBehaviour::NoProtocols => vec![],
                 _ => vec![LoginProtocolType::DeviceAuthorizationGrant],
             };
-            let message = QrAuthMessage::LoginProtocols(LoginProtocolsMessage::Msc4388 {
-                protocols,
-                base_url: homeserver,
-            });
+            let message = QrAuthMessage::LoginProtocols { protocols, base_url: homeserver };
             alice.send_json(message).await.unwrap();
         }
 
@@ -1049,21 +1023,7 @@ mod test {
             AliceBehaviour::NoProtocols => vec![],
             _ => vec![LoginProtocolType::DeviceAuthorizationGrant],
         };
-        let message = match channel.channel_variant() {
-            ChannelVariant::Msc4108 => {
-                QrAuthMessage::LoginProtocols(LoginProtocolsMessage::Msc4108 {
-                    protocols,
-                    homeserver: alice.homeserver(),
-                })
-            }
-            #[cfg(feature = "unstable-msc4388")]
-            ChannelVariant::Msc4388 => {
-                QrAuthMessage::LoginProtocols(LoginProtocolsMessage::Msc4388 {
-                    protocols,
-                    base_url: alice.homeserver(),
-                })
-            }
-        };
+        let message = QrAuthMessage::LoginProtocols { protocols, base_url: alice.homeserver() };
 
         channel
             .send_json(message)

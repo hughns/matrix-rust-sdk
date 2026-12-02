@@ -16,7 +16,8 @@ use crypto_channel::*;
 use matrix_sdk_base::crypto::types::qr_login::{
     Msc4108IntentData, QrCodeData, QrCodeIntent, QrCodeIntentData,
 };
-use serde::{Serialize, de::DeserializeOwned};
+#[cfg(test)]
+use serde::Serialize;
 use tracing::{instrument, trace};
 use vodozemac::ecies::{Ecies, EstablishedEcies, InboundCreationResult, OutboundCreationResult};
 #[cfg(feature = "unstable-msc4388")]
@@ -31,7 +32,7 @@ use super::{
 };
 use crate::{
     Client,
-    authentication::oauth::qrcode::{DecryptionError, MessageDecodeError},
+    authentication::oauth::qrcode::{DecryptionError, MessageDecodeError, QrAuthMessage},
     config::RequestConfig,
     http_client::HttpClient,
 };
@@ -41,6 +42,7 @@ const LOGIN_INITIATE_MESSAGE: &str = "MATRIX_QR_CODE_LOGIN_INITIATE";
 const LOGIN_OK_MESSAGE: &str = "MATRIX_QR_CODE_LOGIN_OK";
 
 /// Enum telling us which MSC our secure channel is using.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ChannelVariant {
     /// The MSC4108 variant of the channel is used.
     Msc4108,
@@ -368,9 +370,21 @@ impl EstablishedSecureChannel {
 
     /// Send the given message over to the other side.
     ///
-    /// The message will be encrypted before it is sent over the rendezvous
+    /// The message is serialized using the wire format of the variant of this
+    /// channel, and will be encrypted before it is sent over the rendezvous
     /// channel.
-    pub(super) async fn send_json(&mut self, message: impl Serialize) -> Result<(), Error> {
+    pub(super) async fn send_json(&mut self, message: QrAuthMessage) -> Result<(), Error> {
+        let message =
+            message.into_json(self.channel_variant()).map_err(MessageDecodeError::from)?;
+        self.send(&message).await
+    }
+
+    /// Send the given arbitrary JSON over to the other side, without using
+    /// the wire format of the variant of this channel.
+    ///
+    /// This allows tests to send messages that the other side doesn't expect.
+    #[cfg(test)]
+    pub(super) async fn send_raw_json(&mut self, message: impl Serialize) -> Result<(), Error> {
         let message = serde_json::to_string(&message).map_err(MessageDecodeError::from)?;
         self.send(&message).await
     }
@@ -378,10 +392,12 @@ impl EstablishedSecureChannel {
     /// Attempt to receive a message from the channel.
     ///
     /// The message will be decrypted after it has been received over the
-    /// rendezvous channel.
-    pub(super) async fn receive_json<D: DeserializeOwned>(&mut self) -> Result<D, Error> {
+    /// rendezvous channel, and deserialized using the wire format of the
+    /// variant of this channel.
+    pub(super) async fn receive_json(&mut self) -> Result<QrAuthMessage, Error> {
         let message = self.receive().await?;
-        Ok(serde_json::from_str(&message).map_err(MessageDecodeError::from)?)
+        Ok(QrAuthMessage::from_json(&message, self.channel_variant())
+            .map_err(MessageDecodeError::from)?)
     }
 
     async fn send(&mut self, message: &str) -> Result<(), Error> {
