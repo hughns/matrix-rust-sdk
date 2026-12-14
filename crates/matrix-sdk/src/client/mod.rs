@@ -2080,7 +2080,17 @@ impl Client {
         let room = Room::new(self.clone(), base_room);
 
         if mark_as_dm {
-            room.set_is_direct(true).await?;
+            // Run the update as a task of its own, so that it still completes if
+            // the caller stops polling this future once the room is joined.
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            let task_room = room.clone();
+            self.task_monitor().spawn_finite_task("mark joined room as direct", async move {
+                let _ = sender.send(task_room.set_is_direct(true).await);
+            });
+
+            if let Ok(result) = receiver.await {
+                result?;
+            }
         }
 
         // If we joined following an invite, check if we had previously received
