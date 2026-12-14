@@ -2036,7 +2036,15 @@ impl Client {
             }
         };
 
-        Some(PreJoinRoomInfo { inviter })
+        // Read the DM flag now too: once `/join` returns, a sync may already have
+        // moved the room out of the invited state, and the flag would be lost.
+        let is_direct = room.state() == RoomState::Invited
+            && room.is_direct().await.unwrap_or_else(|e| {
+                warn!(%room_id, "is_direct() failed: {e}");
+                false
+            });
+
+        Some(PreJoinRoomInfo { inviter, is_direct })
     }
 
     /// Finish joining a room.
@@ -2057,15 +2065,7 @@ impl Client {
         pre_join_room_info: Option<PreJoinRoomInfo>,
     ) -> Result<Room> {
         info!(?room_id, ?pre_join_room_info, "Completing room join");
-        let mark_as_dm = if let Some(room) = self.get_room(room_id) {
-            room.state() == RoomState::Invited
-                && room.is_direct().await.unwrap_or_else(|e| {
-                    warn!(%room_id, "is_direct() failed: {e}");
-                    false
-                })
-        } else {
-            false
-        };
+        let mark_as_dm = pre_join_room_info.as_ref().is_some_and(|info| info.is_direct);
 
         let base_room = self
             .base_client()
@@ -4791,6 +4791,8 @@ impl WeakClient {
 struct PreJoinRoomInfo {
     /// The user who invited us to the room, if any.
     pub inviter: Option<RoomMember>,
+    /// Whether the room was an invite to a DM, to be added to `m.direct`.
+    pub is_direct: bool,
 }
 
 // The http mocking library is not supported for wasm32
