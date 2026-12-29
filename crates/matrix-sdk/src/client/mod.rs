@@ -2036,8 +2036,8 @@ impl Client {
             }
         };
 
-        // Read the DM flag now too: once `/join` returns, a sync may already have
-        // moved the room out of the invited state, and the flag would be lost.
+        // Read the DM flag now too: once `/join` returns, a sync may already
+        // have moved the room out of the invited state, losing the flag.
         let is_direct = room.state() == RoomState::Invited
             && room.is_direct().await.unwrap_or_else(|e| {
                 warn!(%room_id, "is_direct() failed: {e}");
@@ -2080,8 +2080,8 @@ impl Client {
         let room = Room::new(self.clone(), base_room);
 
         if mark_as_dm {
-            // Run the update as a task of its own, so that it still completes if
-            // the caller stops polling this future once the room is joined.
+            // Run the update as a task of its own, so that it still completes
+            // if the caller drops this future once the room is joined.
             let (sender, receiver) = tokio::sync::oneshot::channel();
             let task_room = room.clone();
             self.task_monitor().spawn_finite_task("mark joined room as direct", async move {
